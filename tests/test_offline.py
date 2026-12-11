@@ -9,6 +9,8 @@ from launchdarkly_ai_server.evaluations import DatasetRow
 from app import retriever
 from app.members import MEMBERS
 from app.tools import TOOLS, search_member_policy
+from bootstrap.bootstrap import SYSTEM_PROMPT
+from evals.code_prompts import prompt_override, synced_variations
 from evals.run_evals import EVAL_TOOLS, load_rows
 from evals.scorers import cites_source, states_key_figures
 
@@ -87,3 +89,69 @@ def test_cites_source():
     assert cites_source(row, "Source: TH-HMO-GOLD-2024-copays-in-network") == 1.0
     assert cites_source(row, "Source: claims-preauth-frequently-asked-questions") == 1.0
     assert cites_source(row, "Your copay is $25.") == 0.0
+
+
+def synced_repo(root: Path) -> Path:
+    """A repository that syncs policy-agent the way the configs-as-code tutorial sets it up."""
+    configs = root / ".launchdarkly" / "demo" / "configs" / "policy-agent"
+    configs.mkdir(parents=True)
+    (root / "prompts.py").write_text(
+        'OTHER = "x"\nPROMPT = """Answer from the excerpts.\nQuote dollar amounts exactly."""\n'
+    )
+    (configs / "grounded.ref.yaml").write_text(
+        'formatVersion: 1\nfile: prompts.py\nformat: python\nselect: constants[id="PROMPT"]\nmap:\n  prompt: $\n'
+    )
+    (configs / "concise.prompt.md").write_text(
+        "---\nformatVersion: 1\nmode: completion\nkey: concise\nname: concise\n---\n\n"
+        "<system>\nBe brief. Escaped tag: <\\/system>\n</system>\n\n<user>\n{{question}}\n</user>\n"
+    )
+    return root
+
+
+def test_no_override_when_the_repository_syncs_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_PROJECT_KEY", "demo")
+    assert synced_variations("policy-agent", tmp_path) == []
+    assert prompt_override("policy-agent", "grounded", "messages", tmp_path) is None
+
+
+def test_reads_synced_variations_from_code(tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_PROJECT_KEY", "demo")
+    root = synced_repo(tmp_path)
+    assert synced_variations("policy-agent", root) == ["concise", "grounded"]
+    assert prompt_override("policy-agent", "grounded", "messages", root) == {
+        "messages": [{"role": "system", "content": "Answer from the excerpts.\nQuote dollar amounts exactly."}]
+    }
+    assert prompt_override("policy-agent", "grounded", "agent", root) == {
+        "instructions": "Answer from the excerpts.\nQuote dollar amounts exactly."
+    }
+    assert prompt_override("policy-agent", "concise", "messages", root) == {
+        "messages": [
+            {"role": "system", "content": "Be brief. Escaped tag: </system>"},
+            {"role": "user", "content": "{{question}}"},
+        ]
+    }
+    assert prompt_override("policy-agent", "other", "messages", root) is None
+
+
+def test_reads_the_linked_bootstrap_prompt(tmp_path, monkeypatch):
+    """The tutorial links grounded to SYSTEM_PROMPT in bootstrap/bootstrap.py."""
+    monkeypatch.setenv("LD_PROJECT_KEY", "demo")
+    root = Path(__file__).resolve().parent.parent
+    configs = tmp_path / ".launchdarkly" / "demo" / "configs" / "policy-agent"
+    configs.mkdir(parents=True)
+    (configs / "grounded.ref.yaml").write_text(
+        f"formatVersion: 1\nfile: {root / 'bootstrap' / 'bootstrap.py'}\nformat: python\n"
+        'select: constants[id="SYSTEM_PROMPT"]\nmap:\n  prompt: $\n'
+    )
+    override = prompt_override("policy-agent", "grounded", "messages", tmp_path)
+    assert override == {"messages": [{"role": "system", "content": SYSTEM_PROMPT}]}
+
+
+def test_rejects_a_link_it_cannot_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("LD_PROJECT_KEY", "demo")
+    root = synced_repo(tmp_path)
+    (root / ".launchdarkly/demo/configs/policy-agent/grounded.ref.yaml").write_text(
+        'formatVersion: 1\nfile: prompts.py\nformat: python\nselect: agents[id="x"]\nmap:\n  prompt: instructions\n'
+    )
+    with pytest.raises(SystemExit):
+        prompt_override("policy-agent", "grounded", "messages", root)

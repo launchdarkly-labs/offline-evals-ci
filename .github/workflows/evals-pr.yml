@@ -6,9 +6,12 @@ on:
 permissions:
   contents: read
 
+# A new commit cancels the pull request's previous run. If you add a push trigger
+# (for example to run ldcli sync on merge), push runs get their own group per
+# branch and are never cancelled, so a later merge can't stop a sync in progress.
 concurrency:
-  group: evals-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: evals-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
