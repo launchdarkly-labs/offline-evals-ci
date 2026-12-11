@@ -14,6 +14,7 @@
   "dependencies": {
     "@launchdarkly/ai-node": "1.0.0",
     "@launchdarkly/ai-openai-messages": "1.0.0",
-    "@launchdarkly/ai-otel": "1.0.0"
+    "@launchdarkly/ai-otel": "1.0.0",
+    "yaml": "2.9.1"
   }
 }

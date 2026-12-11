@@ -77,7 +77,7 @@ Pull requests from forks get no repository secrets, so they skip the evals. Run 
 
 When `.launchdarkly/<project-key>/configs/policy-agent/` has synced variations, `evals/run_evals.py` runs every row against each synced variation with the prompt from the repository: a `<variation>.prompt.md` file, or the Python string constant that a `<variation>.ref.yaml` file links to, such as `SYSTEM_PROMPT` in `bootstrap/bootstrap.py`. That's the prompt `ldcli sync` pushes on merge. The model, its parameters and the variation's other settings still come from LaunchDarkly. The job summary's **Prompt** column says where each prompt came from. Pass `--variation grounded` to test one variation.
 
-`evals/code_prompts.py` reads prompt files and links to a Python string constant. For any other kind of link it stops with an error, so extend it if you link a prompt some other way.
+`evals/code_prompts.py` reads prompt files and links to a Python string constant. For any other kind of link it stops with an error, so extend it if you link a prompt some other way. The Node.js runner does the same with `node/evals/codePrompts.js`, which reads the Python constant without running Python. Both pull request workflows also run when `.launchdarkly/` or `bootstrap/` changes.
 
 Because a merge publishes the prompt, make the check blocking before you sync on merge: set `EVALS_BLOCKING` to `true` and require `evals-gate`. Otherwise a failed eval doesn't stop the merge, and the sync job publishes the prompt.
 
