@@ -59,7 +59,7 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         # Advisory until the repository variable EVALS_BLOCKING is "true": a failed
         # eval shows in the job summary but doesn't fail the job.
-        run: python -m evals.run_evals --dataset evals/datasets/pr.jsonl ${{ vars.EVALS_BLOCKING == 'true' && '--blocking' || '' }}
+        run: python -m evals.run_evals --dataset evals/datasets/pr.jsonl --blocking
 
   # The check to require. It reports on every pull request, including ones that skip
   # the evals, and fails when any job above failed.
