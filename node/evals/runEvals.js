@@ -2,12 +2,20 @@
  * Run the policy agent against a dataset and gate CI on the result.
  *
  *   npm run evals -- --dataset ../evals/datasets/pr.jsonl
+ *   npm run evals -- --dataset ../evals/datasets/pr.jsonl --variation grounded
  *   npm run evals -- --dataset-key policy-agent-full --variation grounded --blocking
  *
  * Each member in the dataset is a LaunchDarkly context, so different members can
  * be served different policy-agent variations. The script asks LaunchDarkly which
  * variation each member gets and runs one evaluation per variation, using the
  * same handler and tool implementations the app uses in production.
+ *
+ * When the repository syncs policy-agent variations with `ldcli sync` (files in
+ * .launchdarkly/<project>/configs/policy-agent/), the script instead runs every
+ * row against each synced variation, with the prompt from the repository. On a
+ * pull request that is the edited prompt, which LaunchDarkly doesn't have until
+ * the merge. The model, its parameters and the rest come from the variation in
+ * LaunchDarkly. Pass --variation to run only one variation.
  */
 
 import { appendFileSync, readFileSync } from 'node:fs';
@@ -19,6 +27,7 @@ import { CONFIG_KEY, handler } from '../src/agent.js';
 import { isMain, loadEnv } from '../src/env.js';
 import { getMember } from '../src/members.js';
 import { TOOLS } from '../src/tools.js';
+import { promptOverride, syncedVariations } from './codePrompts.js';
 import { SCORERS } from './scorers.js';
 
 export const EVAL_TOOLS = Object.entries(TOOLS).map(
@@ -63,18 +72,18 @@ async function groupByVariation(rows) {
   return groups;
 }
 
-function report(results, blocking) {
+function report(results, prompts, blocking) {
   const passed = [...results.values()].every((r) => r.passed);
   const lines = [
     `## Policy agent evals (Node.js): ${passed ? 'passed' : 'failed'} (${blocking ? 'blocking' : 'advisory'})`,
     '',
-    '| Variation | Result | Passed | Failed | Errored | Run |',
-    '|---|---|---|---|---|---|',
+    '| Variation | Prompt | Result | Passed | Failed | Errored | Run |',
+    '|---|---|---|---|---|---|---|',
   ];
   for (const [variation, r] of results) {
     const s = r.summary;
     lines.push(
-      `| \`${variation}\` | ${r.passed ? 'pass' : 'fail'} | ${s.passedRows}/${s.totalRows} | ${s.failedRows} ` +
+      `| \`${variation}\` | ${prompts.get(variation)} | ${r.passed ? 'pass' : 'fail'} | ${s.passedRows}/${s.totalRows} | ${s.failedRows} ` +
         `| ${s.errorRows} | [results](${r.url}) |`,
     );
   }
@@ -105,19 +114,31 @@ async function main() {
     [process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT].filter(Boolean).join('-') ||
     String(Math.floor(Date.now() / 1000));
   const results = new Map();
+  const prompts = new Map();
   try {
-    const groups = args.dataset
-      ? await groupByVariation(loadRows(args.dataset))
-      : new Map([[args.variation, args['dataset-key']]]);
+    // The SDK checks that the AI Config's mode matches the handler's, so the
+    // handler's mode decides whether a prompt from code is messages or instructions.
+    const handlerMode = handler().providesFor[1];
+    const dataset = args.dataset ? loadRows(args.dataset) : args['dataset-key'];
+    const synced = syncedVariations(CONFIG_KEY);
+    const groups = args.variation
+      ? new Map([[args.variation, dataset]])
+      : synced.length
+        ? new Map(synced.map((variation) => [variation, dataset]))
+        : await groupByVariation(dataset);
 
-    for (const [variation, dataset] of groups) {
+    for (const [variation, rows] of groups) {
+      const override = promptOverride(CONFIG_KEY, variation, handlerMode);
+      prompts.set(variation, override === null ? 'LaunchDarkly' : 'repository');
       results.set(
         variation,
         await evals.run({
           key: `${CONFIG_KEY}-${variation}-node-${runId}`,
-          dataset,
+          dataset: rows,
           handler: handler(),
           aiConfig: { key: CONFIG_KEY, variation },
+          // Replaces only the prompt. Without it, the run uses the variation as it is in LaunchDarkly.
+          ...(override && { generation: override }),
           tools: EVAL_TOOLS,
           criteria: CRITERIA,
         }),
@@ -127,7 +148,7 @@ async function main() {
     await shutdown();
   }
 
-  const summary = report(results, args.blocking);
+  const summary = report(results, prompts, args.blocking);
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   const passed = [...results.values()].every((r) => r.passed);

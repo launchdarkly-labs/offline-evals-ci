@@ -1,12 +1,20 @@
 """Run the policy agent against a dataset and gate CI on the result.
 
     python -m evals.run_evals --dataset evals/datasets/pr.jsonl
+    python -m evals.run_evals --dataset evals/datasets/pr.jsonl --variation grounded
     python -m evals.run_evals --dataset-key policy-agent-full --variation grounded --blocking
 
 Each member in the dataset is a LaunchDarkly context, so different members can
 be served different policy-agent variations. The script asks LaunchDarkly which
 variation each member gets and runs one evaluation per variation, using the
 same handler and tool implementations the app uses in production.
+
+When the repository syncs policy-agent variations with `ldcli sync` (files in
+.launchdarkly/<project>/configs/policy-agent/), the script instead runs every
+row against each synced variation, with the prompt from the repository. On a
+pull request that is the edited prompt, which LaunchDarkly doesn't have until
+the merge. The model, its parameters and the rest come from the variation in
+LaunchDarkly. Pass --variation to run only one variation.
 """
 
 import argparse
@@ -32,6 +40,7 @@ from app.agent import CONFIG_KEY, handler
 from app.members import get_member
 from app.tools import TOOLS
 
+from .code_prompts import prompt_override, synced_variations
 from .scorers import SCORERS
 
 EVAL_TOOLS = [
@@ -76,17 +85,17 @@ async def group_by_variation(rows: list[dict]) -> dict[str, list[dict]]:
     return groups
 
 
-def report(results: dict[str, EvalRunResult], blocking: bool) -> str:
+def report(results: dict[str, EvalRunResult], prompts: dict[str, str], blocking: bool) -> str:
     passed = all(r.passed for r in results.values())
     mode = "blocking" if blocking else "advisory"
     lines = [f"## Policy agent evals: {'passed' if passed else 'failed'} ({mode})", ""]
-    lines.append("| Variation | Result | Passed | Failed | Errored | Run |")
-    lines.append("|---|---|---|---|---|---|")
+    lines.append("| Variation | Prompt | Result | Passed | Failed | Errored | Run |")
+    lines.append("|---|---|---|---|---|---|---|")
     for variation, r in results.items():
         s = r.summary
         verdict = "pass" if r.passed else "fail"
         lines.append(
-            f"| `{variation}` | {verdict} | {s.passed_rows}/{s.total_rows} | {s.failed_rows} "
+            f"| `{variation}` | {prompts[variation]} | {verdict} | {s.passed_rows}/{s.total_rows} | {s.failed_rows} "
             f"| {s.error_rows} | [results]({r.url}) |"
         )
     return "\n".join(lines) + "\n"
@@ -98,7 +107,11 @@ async def main() -> int:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--dataset", type=Path, help="local JSONL file, sent as inline rows")
     source.add_argument("--dataset-key", help="key of a dataset stored in LaunchDarkly")
-    parser.add_argument("--variation", help="variation to run a hosted dataset against")
+    parser.add_argument(
+        "--variation",
+        help="run every row against this variation. Needed with --dataset-key. "
+        "With --dataset, the default is each synced variation, or else the variation each member is served",
+    )
     parser.add_argument("--blocking", action="store_true", help="exit 1 when the evaluation fails")
     args = parser.parse_args()
     if args.dataset_key and not args.variation:
@@ -111,25 +124,35 @@ async def main() -> int:
         filter(None, [os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")])
     ) or str(int(time.time()))
     try:
-        if args.dataset:
-            groups = await group_by_variation(load_rows(args.dataset))
+        # The SDK checks that the AI Config's mode matches the handler's, so the
+        # handler's mode decides whether a prompt from code is messages or instructions.
+        handler_mode = handler().provides_for[1]
+        dataset = load_rows(args.dataset) if args.dataset else args.dataset_key
+        if args.variation:
+            groups = {args.variation: dataset}
+        elif synced := synced_variations(CONFIG_KEY):
+            groups = {variation: dataset for variation in synced}
         else:
-            groups = {args.variation: args.dataset_key}
+            groups = await group_by_variation(dataset)
 
-        results = {}
-        for variation, dataset in groups.items():
+        results, prompts = {}, {}
+        for variation, rows in groups.items():
+            override = prompt_override(CONFIG_KEY, variation, handler_mode)
+            prompts[variation] = "LaunchDarkly" if override is None else "repository"
             results[variation] = await evals.run(
                 key=f"{CONFIG_KEY}-{variation}-{run_id}",
-                dataset=dataset,
+                dataset=rows,
                 handler=handler(),
                 ai_config=AIConfig(CONFIG_KEY, variation),
+                # Replaces only the prompt. None runs the variation as it is in LaunchDarkly.
+                generation=override,
                 tools=EVAL_TOOLS,
                 criteria=CRITERIA,
             )
     finally:
         await shutdown()
 
-    summary = report(results, args.blocking)
+    summary = report(results, prompts, args.blocking)
     print(summary)
     if step_summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(step_summary, "a") as f:

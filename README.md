@@ -9,6 +9,7 @@ The demo app is a health insurance policy agent for a fictional insurer, ToggleH
 - `app/agent.py` is the production entry point. It serves the `policy-agent` AI Config with the LaunchDarkly AI SDK 1.0 and the OpenAI messages handler.
 - `evals/run_evals.py` calls `init_evaluations()` and `evals.run()` with that same handler and the same tool implementations, so a run tests the code path members hit.
 - Each dataset row names a member. Members are LaunchDarkly contexts, so targeting decides which variation each one gets. The script asks LaunchDarkly which variation each member is served and runs one evaluation per variation.
+- If you keep the prompts in Git with `ldcli sync`, the script tests the prompts in the repository instead. See [Prompts synced with ldcli sync](#prompts-synced-with-ldcli-sync).
 - Every row is graded by two judges and two scorers:
   - `policy-accuracy` is a judge that compares the answer to the row's expected output.
   - `policy-tool-use` is a judge that reads the tool-call trajectory and checks the agent searched the right member's plan and answered only from what came back.
@@ -69,6 +70,16 @@ Add the secrets `LD_SDK_KEY`, `LD_API_TOKEN` and `OPENAI_API_KEY`, and the varia
 The PR check starts as advisory: a failed eval shows in the job summary but doesn't fail the job. Once the suite is stable, set the repository variable `EVALS_BLOCKING` to `true` and make `evals-gate`, or `evals-gate-node` for the Node.js version, a required check. The gate job reports on every pull request, including ones that change no app files and skip the evals, and fails when the offline tests or the evals fail.
 
 Pull requests from forks get no repository secrets, so they skip the evals. Run the evals yourself before you merge one.
+
+## Prompts synced with ldcli sync
+
+`ldcli sync` keeps prompts in Git and pushes them to LaunchDarkly, for example from a job that runs on merge to `main`. Until the merge, LaunchDarkly still has the old prompt, so evaluating the variation as LaunchDarkly has it would test the old prompt and pass.
+
+When `.launchdarkly/<project-key>/configs/policy-agent/` has synced variations, `evals/run_evals.py` runs every row against each synced variation with the prompt from the repository: a `<variation>.prompt.md` file, or the Python string constant that a `<variation>.ref.yaml` file links to, such as `SYSTEM_PROMPT` in `bootstrap/bootstrap.py`. That's the prompt `ldcli sync` pushes on merge. The model, its parameters and the variation's other settings still come from LaunchDarkly. The job summary's **Prompt** column says where each prompt came from. Pass `--variation grounded` to test one variation.
+
+`evals/code_prompts.py` reads prompt files and links to a Python string constant. For any other kind of link it stops with an error, so extend it if you link a prompt some other way. The Node.js runner does the same with `node/evals/codePrompts.js`, which reads the Python constant without running Python. Both pull request workflows also run when `.launchdarkly/` or `bootstrap/` changes.
+
+Because a merge publishes the prompt, make the check blocking before you sync on merge: set `EVALS_BLOCKING` to `true` and require `evals-gate`. Otherwise a failed eval doesn't stop the merge, and the sync job publishes the prompt.
 
 ## Prompt and response capture
 
