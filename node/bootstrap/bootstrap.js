@@ -21,8 +21,7 @@ import { TOOLS } from '../src/tools.js';
 const BASE = (process.env.LD_API_BASE_URI ?? 'https://app.launchdarkly.com').replace(/\/+$/, '');
 const ENVIRONMENT = process.env.LD_ENVIRONMENT_KEY ?? 'production';
 const AGENT_MODEL = 'gpt-4.1-mini';
-// gpt-5-mini rejects the temperature parameter, so judge variations set none.
-const JUDGE_MODEL = 'gpt-5-mini';
+const JUDGE_MODEL = 'gpt-4.1-mini';
 
 const SYSTEM_PROMPT = `You are ToggleHealth's policy assistant. You are helping member {{member_id}}.
 
