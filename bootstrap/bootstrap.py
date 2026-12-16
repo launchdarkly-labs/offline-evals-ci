@@ -25,8 +25,7 @@ from app.tools import TOOLS
 BASE = os.environ.get("LD_API_BASE_URI", "https://app.launchdarkly.com").rstrip("/")
 ENVIRONMENT = os.environ.get("LD_ENVIRONMENT_KEY", "production")
 AGENT_MODEL = "gpt-4.1-mini"
-# gpt-5-mini rejects the temperature parameter, so judge variations set none.
-JUDGE_MODEL = "gpt-5-mini"
+JUDGE_MODEL = "gpt-4.1-mini"
 
 SYSTEM_PROMPT = """You are ToggleHealth's policy assistant. You are helping member {{member_id}}.
 
